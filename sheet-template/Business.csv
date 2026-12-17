@@ -1,0 +1,13 @@
+setting,value
+brand_name,Your Business
+brand_aliases,
+website,https://www.example.com
+location,the UK
+email_to,you@example.com
+search_console_site,
+google_search,yes
+auto_approve,yes
+max_questions,10
+runs_per_question,3
+min_words,5
+model,gemini-3.5-flash-lite

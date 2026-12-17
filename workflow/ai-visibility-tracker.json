@@ -1,0 +1,556 @@
+{
+  "name": "AI Visibility Tracker",
+  "nodes": [
+    {
+      "id": "every-monday",
+      "name": "Every Monday",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-now",
+      "name": "Run Now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "read-business",
+      "name": "Read Business",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Business"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-competitors",
+      "name": "Read Competitors",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        400,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Competitors"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-questions",
+      "name": "Read Questions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Questions"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-results",
+      "name": "Read Results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        800,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Results"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "search-console",
+      "name": "Search Console",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/webmasters/v3/sites/{{ encodeURIComponent($('Read Business').all().find(i => i.json.setting === 'search_console_site')?.json.value || 'none') }}/searchAnalytics/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ startDate: $now.minus({days: 28}).toFormat('yyyy-MM-dd'), endDate: $now.toFormat('yyyy-MM-dd'), dimensions: ['query'], rowLimit: 5000 }) }}"
+      },
+      "credentials": {
+        "googleOAuth2Api": {
+          "name": "Search Console"
+        }
+      },
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "plan-checks",
+      "name": "Plan Checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const rows = n => $(n).all().map(i => i.json);\nconst cfg = Object.fromEntries(rows('Read Business').map(r => [r.setting, String(r.value ?? '').trim()]));\nif (!cfg.brand_name || !cfg.email_to) throw new Error('Fill in brand_name and email_to on the Business tab');\nconst num = (v, d, max) => Math.min(Number(v) > 0 ? Math.floor(Number(v)) : d, max);\nconst maxQ = num(cfg.max_questions, 10, 25), runs = num(cfg.runs_per_question, 3, 3), minWords = num(cfg.min_words, 5, 20);\nconst key = q => String(q || '').trim().toLowerCase();\nconst existing = rows('Read Questions').filter(r => key(r.question));\nconst seen = new Set(existing.map(r => key(r.question)));\nconst sc = $input.first().json;\nconst connected = !sc.error && !!cfg.search_console_site;\nconst today = new Date().toISOString().slice(0, 10);\nconst added = (connected ? sc.rows || [] : [])\n  .filter(r => r.keys[0].trim().split(/\\s+/).length >= minWords && !seen.has(key(r.keys[0])))\n  .sort((a, b) => b.impressions - a.impressions).slice(0, 20)\n  .map(r => ({ question: r.keys[0], type: 'query', source: 'search console', approved: String(cfg.auto_approve).toLowerCase() === 'no' ? 'no' : 'yes', added_on: today, impressions: r.impressions }));\n// typed questions first, then the busiest Search Console ones\nconst approved = existing.concat(added).filter(r => key(r.approved) === 'yes')\n  .sort((a, b) => (a.source === 'search console') - (b.source === 'search console') || (b.impressions || 0) - (a.impressions || 0));\nif (!approved.length) throw new Error('No approved questions. Add one on the Questions tab and set approved to yes');\nconst picked = approved.slice(0, maxQ);\nconst search = String(cfg.google_search).toLowerCase() !== 'no';\nconst checks = picked.flatMap(q => Array.from({ length: runs }, (_, i) => ({ question: q.question, run: i + 1,\n  body: { contents: [{ parts: [{ text: `I am a buyer in ${cfg.location || 'the UK'}. ${q.question}\\nRecommend suppliers by name.` }] }], ...(search ? { tools: [{ google_search: {} }] } : {}) } })));\nreturn [{ json: { cfg, search, connected, added, checks, skipped: approved.length - picked.length, model: cfg.model || 'gemini-3.5-flash-lite' } }];"
+      }
+    },
+    {
+      "id": "new-questions",
+      "name": "New Questions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        500
+      ],
+      "parameters": {
+        "jsCode": "return $input.first().json.added.map(json => ({ json }));"
+      }
+    },
+    {
+      "id": "save-new-questions",
+      "name": "Save New Questions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1600,
+        500
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Questions"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "split-checks",
+      "name": "Split Checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        300
+      ],
+      "parameters": {
+        "jsCode": "return $('Plan Checks').first().json.checks.map(json => ({ json }));"
+      }
+    },
+    {
+      "id": "ask-gemini",
+      "name": "Ask Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Plan Checks').first().json.model }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 7000
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Gemini API key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "score-answers",
+      "name": "Score Answers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan Checks').first().json, cfg = plan.cfg;\nconst list = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);\nconst found = (text, names) => names.some(n => new RegExp(`(^|[^\\\\p{L}\\\\p{N}])${n.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}($|[^\\\\p{L}\\\\p{N}])`, 'iu').test(text));\nconst host = s => String(s || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0];\nconst mine = [cfg.brand_name, ...list(cfg.brand_aliases)], site = host(cfg.website);\nconst rivals = $('Read Competitors').all().map(i => i.json).filter(r => r.name).slice(0, 5);\n// replies come back in the same order as the checks\nconst answers = $input.all().map((item, i) => {\n  const c = item.json.candidates?.[0];\n  const text = (c?.content?.parts || []).map(p => p.text || '').join(' ');\n  const sources = (c?.groundingMetadata?.groundingChunks || []).map(g => host(g.web?.title || g.web?.uri)).filter(Boolean);\n  return { question: plan.checks[i].question, ok: !!text, mentioned: found(text, mine),\n    cited: !!site && sources.some(s => s === site || s.endsWith('.' + site)),\n    rivals: rivals.filter(r => found(text, [r.name, ...list(r.aliases)])).map(r => r.name), sources };\n});\nconst week = new Date().toISOString().slice(0, 10);\nconst history = $('Read Results').all().map(i => i.json).filter(r => r.question && r.week < week).sort((a, b) => String(a.week).localeCompare(String(b.week)));\nconst last = Object.fromEntries(history.map(r => [r.question, r.status]));\nconst rank = { 'Not seen': 0, 'Sometimes': 1, 'Appears': 2 };\nconst uniq = a => [...new Set(a)];\nreturn uniq(answers.map(a => a.question)).map(question => {\n  const all = answers.filter(a => a.question === question), ok = all.filter(a => a.ok), hits = ok.filter(a => a.mentioned).length;\n  const status = !ok.length ? 'Not checked' : hits === 0 ? 'Not seen' : hits * 2 > ok.length ? 'Appears' : 'Sometimes';\n  const before = last[question];\n  const change = status === 'Not checked' ? '' : !(before in rank) ? 'New' : rank[status] > rank[before] ? 'Gained' : rank[status] < rank[before] ? 'Lost' : 'Same';\n  return { json: { week, question, status, seen_in: `${hits} of ${ok.length}`, change,\n    website_cited: ok.some(a => a.cited) ? 'yes' : 'no', competitors: uniq(ok.flatMap(a => a.rivals)).join(', '),\n    sources: uniq(ok.flatMap(a => a.sources)).slice(0, 8).join(', '), search_used: plan.search ? 'yes' : 'no' } };\n});"
+      }
+    },
+    {
+      "id": "save-results",
+      "name": "Save Results",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2000,
+        300
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Results"
+        },
+        "operation": "append",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "write-summary",
+      "name": "Write Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const plan = $('Plan Checks').first().json, cfg = plan.cfg, r = $('Score Answers').all().map(i => i.json);\nconst by = (k, v) => r.filter(x => x[k] === v);\nconst checked = r.filter(x => x.status !== 'Not checked');\nconst block = (title, rows) => rows.length ? [``, title, ...rows.map(x => `* ${x.question} (seen in ${x.seen_in}${x.competitors ? '; also named: ' + x.competitors : ''})`)] : [];\nconst count = {};\nr.filter(x => x.status !== 'Appears').flatMap(x => x.sources.split(', ').filter(Boolean)).forEach(s => count[s] = (count[s] || 0) + 1);\nconst top = Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([s, n]) => `* ${s} (${n} questions)`);\nconst text = [`AI visibility for ${cfg.brand_name}`,\n  `Checked ${checked.length} of ${r.length} questions on Gemini. You appear in ${by('status', 'Appears').length}, sometimes in ${by('status', 'Sometimes').length}.`,\n  ...block('Lost since last time', by('change', 'Lost')), ...block('Gained since last time', by('change', 'Gained')), ...block('Where you were not seen', by('status', 'Not seen')),\n  ...(top.length ? ['', 'Sites used in answers where you were weak or missing', ...top] : []),\n  ...block('Could not be checked this week', by('status', 'Not checked')),\n  '', plan.search ? 'Google Search was on.' : 'Google Search was off, so answers came from the model\\'s memory.',\n  plan.connected ? `${plan.added.length} new questions came from Search Console.` : 'Search Console was not connected for this run.',\n  plan.skipped ? `${plan.skipped} approved questions were left out to stay within your limit.` : '',\n  'These are API answers. The Gemini app may answer differently.'].join('\\n');\nreturn [{ json: { to: cfg.email_to, subject: `AI visibility: ${by('change', 'Lost').length} lost, ${by('change', 'Gained').length} gained`, text } }];"
+      }
+    },
+    {
+      "id": "email-summary",
+      "name": "Email Summary",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2400,
+        300
+      ],
+      "parameters": {
+        "fromEmail": "YOUR_FROM_EMAIL",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "name": "Email (SMTP)"
+        }
+      }
+    },
+    {
+      "id": "setup-note",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "Set your sheet ID in every Google Sheets step and your sender address in Email Summary. Keys live in n8n credentials only.",
+        "width": 520,
+        "height": 120
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday": {
+      "main": [
+        [
+          {
+            "node": "Read Business",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Now": {
+      "main": [
+        [
+          {
+            "node": "Read Business",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Business": {
+      "main": [
+        [
+          {
+            "node": "Read Competitors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Competitors": {
+      "main": [
+        [
+          {
+            "node": "Read Questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Questions": {
+      "main": [
+        [
+          {
+            "node": "Read Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Results": {
+      "main": [
+        [
+          {
+            "node": "Search Console",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Console": {
+      "main": [
+        [
+          {
+            "node": "Plan Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan Checks": {
+      "main": [
+        [
+          {
+            "node": "Split Checks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New Questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Checks": {
+      "main": [
+        [
+          {
+            "node": "Ask Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Gemini": {
+      "main": [
+        [
+          {
+            "node": "Score Answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Answers": {
+      "main": [
+        [
+          {
+            "node": "Save Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Results": {
+      "main": [
+        [
+          {
+            "node": "Write Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Summary": {
+      "main": [
+        [
+          {
+            "node": "Email Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Questions": {
+      "main": [
+        [
+          {
+            "node": "Save New Questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
